@@ -212,7 +212,6 @@ The `-race` flag enables Go's built-in data race detector — validates that con
 
 | Repo | What It Is |
 |------|-----------|
-| **[agentic-ops](https://github.com/TushGoel/agentic-ops)** | Full system design: how IAM validation fits into a production AI agent platform |
 | **[production-mcp-server](https://github.com/TushGoel/production-mcp-server)** | The MCP governance layer (Python) — permission enforcement for AI agents |
 | **[agent-eval-framework](https://github.com/TushGoel/agent-eval-framework)** | Agent quality measurement and regression detection (Python) |
 | **[iam-policy-scanner](https://github.com/TushGoel/iam-policy-scanner)** | ← You are here: IAM compliance scanning (Go) |
