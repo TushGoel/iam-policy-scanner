@@ -75,6 +75,19 @@ func DefaultRules() []Rule {
 					if p == "*" {
 						return true, `Principal "*" allows access from any AWS account or unauthenticated user`
 					}
+				case map[string]interface{}:
+					// {"AWS": "*"} or {"AWS": ["...", "*"]}
+					for key, val := range p {
+						vals, ok := val.([]interface{})
+						if !ok {
+							vals = []interface{}{val}
+						}
+						for _, item := range vals {
+							if item == "*" {
+								return true, `Principal {"` + key + `": "*"} allows access from any AWS account or unauthenticated user`
+							}
+						}
+					}
 				}
 				return false, ""
 			},

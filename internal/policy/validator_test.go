@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/TushGoel/iam-policy-scanner/pkg/types"
@@ -119,4 +120,35 @@ func assertViolation(t *testing.T, result types.ScanResult, rule string, severit
 		}
 	}
 	t.Errorf("expected violation rule=%s severity=%s, got: %v", rule, severity, result.Violations)
+}
+
+func TestPublicPrincipalMapFormDetected(t *testing.T) {
+	cases := map[string]string{
+		"map string": `{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::public-bucket/*"}`,
+		"map list":   `{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","*"]},"Action":"s3:GetObject","Resource":"arn:aws:s3:::public-bucket/*"}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			var s types.Statement
+			if err := json.Unmarshal([]byte(raw), &s); err != nil {
+				t.Fatal(err)
+			}
+			result := v.ScanPolicy(makePolicy("public-access", s))
+			assertViolation(t, result, "public-principal", types.Critical)
+		})
+	}
+}
+
+func TestScopedPrincipalMapFormNotFlagged(t *testing.T) {
+	raw := `{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root"]},"Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}`
+	var s types.Statement
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	result := v.ScanPolicy(makePolicy("scoped", s))
+	for _, viol := range result.Violations {
+		if viol.Rule == "public-principal" {
+			t.Errorf("unexpected public-principal violation: %v", viol)
+		}
+	}
 }

@@ -2,7 +2,7 @@
   name: IAM Policy Scanner
   description: Scan IAM policy JSON files for overly permissive rules (wildcard actions, public principals, iam:* access)
   language: golang
-  entry: iam-policy-scanner
+  entry: scanner
   args: []
   types: [json]
   pass_filenames: true

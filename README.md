@@ -14,7 +14,7 @@ Built to validate the principle that **access control problems are cheaper to ca
 
 | | |
 |---|---|
-| **Problem** | IAM policies accumulate over time across thousands of systems. Wildcards get added under deadline pressure, `iam:*` permissions creep in, and public principals go unnoticed. Manual review at that scale is impossible — misconfigurations slip through and become exploitable in production. |
+| **Problem** | IAM policies accumulate over time across many accounts and services. Wildcards get added under deadline pressure, `iam:*` permissions creep in, and public principals go unnoticed. Manual review doesn't keep up — misconfigurations slip through and become exploitable. |
 | **Solution** | A fast, concurrent scanner — one goroutine per policy — that validates every permission assignment and blocks deployments on violations. Runs in CI/CD on every policy commit. |
 | **Impact** | Turns manual, error-prone policy review into an automated check that runs on every commit — catching wildcard actions, public principals, and unscoped resources before they reach production. |
 
@@ -25,21 +25,22 @@ Built to validate the principle that **access control problems are cheaper to ca
 ```mermaid
 graph TD
     A[📄 IAM Policy JSON files] --> B[⚙️ Validator<br/>concurrent — one goroutine per policy]
+    B -->|file unreadable or invalid JSON| P[parse-error<br/>HIGH]
 
-    subgraph Rules Engine
+    subgraph RE ["Rules Engine — Allow statements only"]
         B --> C{wildcard-action?<br/>Action = * }
         B --> D{wildcard-resource?<br/>Resource = * }
-        B --> E{iam-full-access?<br/>iam:* or iam:CreateUser}
-        B --> F{public-principal?<br/>Principal = * }
+        B --> E{iam-full-access?<br/>iam:* · iam:CreateUser ·<br/>iam:AttachRolePolicy · iam:CreateAccessKey}
+        B --> F{public-principal?<br/>Principal = * or AWS = * }
         B --> G{notaction-overreach?<br/>NotAction + Allow}
-        B --> H{sensitive-no-condition?<br/>kms: sts: without Condition}
+        B --> H{sensitive-service-no-condition?<br/>kms: · secretsmanager: · sts:AssumeRole ·<br/>lambda:InvokeFunction without Condition}
     end
 
-    C & D & E & F & G & H --> I[📋 Violations<br/>rule · severity · detail]
-    I --> J[📊 Summary Report<br/>compliant count · critical/high counts]
+    C & D & E & F & G & H & P --> I[📋 Violations<br/>rule · severity · detail]
+    I --> J["📊 Summary Report<br/>text · --json · --sarif"]
     J --> K{CI gate}
-    K -->|critical or high violations| L[❌ Exit 1 — block deploy]
-    K -->|clean| M[✅ Exit 0 — allow deploy]
+    K -->|"CRITICAL or HIGH > 0"| L[❌ Exit 1 — block deploy]
+    K -->|otherwise — MEDIUM is reported only| M[✅ Exit 0 — allow deploy]
 ```
 
 ---
@@ -50,7 +51,7 @@ graph TD
 |------|----------|----------------|
 | `wildcard-action` | 🔴 CRITICAL | `Action: "*"` — unrestricted access to all AWS services |
 | `iam-full-access` | 🔴 CRITICAL | `iam:*`, `iam:CreateUser`, `iam:AttachRolePolicy`, `iam:CreateAccessKey` — privilege escalation vectors |
-| `public-principal` | 🔴 CRITICAL | `Principal: "*"` — allows unauthenticated or cross-account access |
+| `public-principal` | 🔴 CRITICAL | `Principal: "*"` or `Principal: {"AWS": "*"}` (also a list containing `"*"`) — allows unauthenticated or cross-account access |
 | `wildcard-resource` | 🟠 HIGH | `Resource: "*"` — permissions apply to all resources, not scoped ARNs |
 | `notaction-overreach` | 🟠 HIGH | `NotAction` + `Allow` — grants all actions except a small exclusion list |
 | `sensitive-service-no-condition` | 🟡 MEDIUM | `kms:`, `secretsmanager:`, `sts:AssumeRole`, `lambda:InvokeFunction` with no `Condition` block |
@@ -81,6 +82,8 @@ go build -o iam-policy-scanner ./cmd/scanner/
 
 ### Example Output
 
+Output of `./iam-policy-scanner testdata/compliant.json testdata/overpermissive.json` (exit code 1):
+
 ```
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   IAM Policy Scan Results
@@ -98,7 +101,8 @@ go build -o iam-policy-scanner ./cmd/scanner/
      [CRITICAL] [AdminAccess] wildcard-action
        Action "*" grants unrestricted access to all AWS services
      [HIGH] [AdminAccess] wildcard-resource
-       Resource "*" applies permissions to all resources — scope to specific ARNs
+       Resource "*" applies permissions to all resources — scope to
+         specific ARNs
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
@@ -120,16 +124,26 @@ Add a policy scan step before any IAM deployment:
   # Non-zero exit blocks the workflow automatically
 ```
 
-Or with pre-commit hooks:
+Or with pre-commit hooks, using a locally built binary:
 
-```bash
+```yaml
 # .pre-commit-config.yaml
 - repo: local
   hooks:
     - id: iam-policy-scan
       name: IAM Policy Scan
       entry: ./iam-policy-scanner
+      language: system
       files: '\.json$'
+```
+
+Or using this repo's `.pre-commit-hooks.yaml` (pre-commit runs `go install ./...`, which produces a binary named `scanner`):
+
+```yaml
+- repo: https://github.com/TushGoel/iam-policy-scanner
+  rev: <commit-sha>
+  hooks:
+    - id: iam-policy-scanner
 ```
 
 ---
@@ -144,11 +158,12 @@ iam-policy-scanner/
 │   ├── policy/
 │   │   ├── rules.go         # Compliance rules — each rule is a pure function
 │   │   ├── validator.go     # Concurrent scanner — goroutine per policy
-│   │   ├── validator_test.go # Table-driven tests — 8 test cases
+│   │   ├── validator_test.go # Rule and concurrency tests — 10 tests
 │   │   ├── cache.go         # Scan result cache, keyed by file hash (not yet wired into the CLI)
 │   │   └── cache_test.go    # 5 tests
 │   └── report/
 │       ├── reporter.go      # Human-readable and JSON output formatters
+│       ├── reporter_test.go # 2 tests
 │       ├── sarif.go         # SARIF 2.1.0 output for GitHub code scanning
 │       └── sarif_test.go    # 5 tests
 ├── pkg/types/
@@ -179,6 +194,8 @@ One goroutine per policy, results written to a pre-allocated slice by index — 
 
 ## Extending with Custom Rules
 
+The `policy` package lives under `internal/`, so it can't be imported from another module. To add a rule, append it to the slice returned by `DefaultRules()` in `internal/policy/rules.go`:
+
 ```go
 customRule := policy.Rule{
     Name:     "no-s3-delete",
@@ -192,9 +209,9 @@ customRule := policy.Rule{
         return false, ""
     },
 }
-
-v := policy.NewWithRules(append(policy.DefaultRules(), customRule))
 ```
+
+Inside this module, `policy.NewWithRules(append(policy.DefaultRules(), customRule))` builds a validator with an extra rule without editing the defaults (the CLI uses `policy.New()`).
 
 ---
 

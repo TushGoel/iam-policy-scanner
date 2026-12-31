@@ -55,5 +55,9 @@ func wrap(s string, width int) string {
 	if len(s) <= width {
 		return s
 	}
-	return s[:width] + "\n         " + strings.TrimSpace(s[width:])
+	cut := strings.LastIndex(s[:width], " ")
+	if cut <= 0 {
+		cut = width
+	}
+	return s[:cut] + "\n         " + strings.TrimSpace(s[cut:])
 }
